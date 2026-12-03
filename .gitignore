@@ -22,6 +22,9 @@ htmlcov/
 .env.*
 !.env.example
 
+# Per-model local development workspaces (ignored before creating a model directory)
+/model-research/
+
 # Local research data and results
 /data/
 # Ignore generated evidence logs only; this is not deletion or backup policy.
