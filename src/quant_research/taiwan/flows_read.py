@@ -140,11 +140,11 @@ def read_flows(
         if isinstance(symbols, str):
             raise ValueError("symbols must be a sequence of strings")
         symbols = list(symbols)
-        if not symbols:
-            return []
     db = _connect(root)
     try:
         ids = _snapshots(db, market, _DATASETS[dataset][market], first, last)
+        if symbols is not None and not symbols:
+            return []
         return _records(db, ids, _KINDS[dataset], first, last, symbols)
     finally:
         db.close()

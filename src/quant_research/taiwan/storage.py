@@ -514,6 +514,36 @@ def _corporate_actions_read(
     )
 
 
+def peek_store_role(root: str | Path) -> tuple[bool, str | None]:
+    """Return ``(store_exists, store_role)`` via a read-only connection; never creates files."""
+    path = Path(root).expanduser() / "state.sqlite3"
+    if not path.exists():
+        return False, None
+    # Without a WAL file the main file is authoritative; immutable=1 then creates no -wal/-shm.
+    mode = "mode=ro" if path.with_name(path.name + "-wal").exists() else "mode=ro&immutable=1"
+    db = sqlite3.connect(path.resolve().as_uri() + "?" + mode, uri=True, timeout=10)
+    try:
+        db.execute("PRAGMA query_only=ON")
+        row = db.execute("SELECT value FROM settings WHERE key='store_role'").fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return True, None
+        raise
+    finally:
+        db.close()
+    return True, (str(row[0]) if row else None)
+
+
+def refuse_flows_store(db: sqlite3.Connection) -> None:
+    """Raise if this (already open, read-only) store is the institutional/margin flows store."""
+    try:
+        row = db.execute("SELECT value FROM settings WHERE key='store_role'").fetchone()
+    except sqlite3.OperationalError:
+        return
+    if row is not None and row[0] == "flows":
+        raise ValueError("this store is a flows store; use the flows commands")
+
+
 class TaiwanData:
     """Read-only facade. Construction does not open, create, or inspect the root."""
 
@@ -555,6 +585,7 @@ class TaiwanData:
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN")
+            refuse_flows_store(db)
             return _corporate_actions_read(db, symbol=symbol, source=source, start=start, end=end)
         finally:
             db.close()
@@ -567,6 +598,7 @@ class TaiwanData:
         db = sqlite3.connect(uri, uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            refuse_flows_store(db)
             return [dict(row) for row in db.execute(sql, params)]
         finally:
             db.close()

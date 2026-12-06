@@ -381,7 +381,9 @@ def parse_flow(raw: sources.RawBatch, doc: dict[str, Any], request_date: str) ->
     if not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
         raise _err("flow tables missing", raw)
     real = [t for t in tables if t]
-    if sum(len(t["data"]) for t in real if isinstance(t.get("data"), list)) == 0:
+    if any(not isinstance(t.get("data"), list) for t in real):
+        raise _err("flow table data missing", raw)
+    if sum(len(t["data"]) for t in real) == 0:
         return _tpex_empty(raw, doc, real, request_date)
     if len(real) != 1 or (raw.dataset == "instiDailyTrade" and len(tables) > 2):
         raise _err("unexpected flow table layout", raw)

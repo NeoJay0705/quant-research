@@ -305,3 +305,14 @@ def test_amount_rows_are_stored_but_not_compared():
     amount = next(r for r in batch.records if r.get("row") == "margin_amount")
     assert amount["unit"] == "仟元" and amount["values"]["margin_buy"] == 999
     assert copy.deepcopy(amount)["kind"] == "flow_margin_summary"
+
+
+@pytest.mark.parametrize("name", ["tpex_insti_old", "tpex_margin"])
+def test_tpex_nonempty_table_without_list_data_rejected_not_empty(name):
+    for table in ({"date": "107/01/02"}, {"date": "107/01/02", "data": None}, {"data": "x"}):
+        doc = {"stat": "ok", "date": "20180102", "tables": [table]}
+        with pytest.raises(sources.ContractError, match="flow table data missing"):
+            run(name, doc)
+    doc = {"stat": "ok", "date": "20180102", "tables": [{}, {"date": "107/01/02"}]}
+    with pytest.raises(sources.ContractError, match="flow table data missing"):
+        run(name, doc)

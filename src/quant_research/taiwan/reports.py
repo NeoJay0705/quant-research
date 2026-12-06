@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from ._report_records import record_stats
 from .corporate_actions import build_corporate_actions
-from .storage import _corporate_actions_read
+from .storage import _corporate_actions_read, refuse_flows_store
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 _SOURCES = {"official", "twse", "tpex"}
@@ -58,6 +58,7 @@ def _open(root: Path) -> sqlite3.Connection | None:
     try:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
+        refuse_flows_store(db)
         tables = {
             str(row[0]) for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }

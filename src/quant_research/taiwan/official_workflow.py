@@ -19,7 +19,7 @@ from pathlib import Path
 from types import FrameType
 
 from . import official, sources
-from .storage import DEFAULT_ROOT, SQLiteStore, WriterBusyError
+from .storage import DEFAULT_ROOT, SQLiteStore, WriterBusyError, peek_store_role
 
 FLOWS_START = "2018-01-02"
 FLOWS_DATASETS: dict[str, tuple[str, ...]] = {
@@ -83,6 +83,7 @@ class OfficialWorkflow:
             "twse": ("TWT49U", "TWTAUU", "TWTB8U"),
             "tpex": ("exDailyQ", "revivt", "pvChgRslt"),
         }
+        self._precheck_not_flows()
         with self._runner_lock("events"):
             with self.store.writer_lock():
                 self.store.initialize()
@@ -124,6 +125,7 @@ class OfficialWorkflow:
             "twse": ("TWT49U", "TWTAUU", "TWTB8U"),
             "tpex": ("exDailyQ", "revivt", "pvChgRslt"),
         }
+        self._precheck_not_flows()
         with self._runner_lock("events"):
             with self.store.writer_lock():
                 self.store.initialize()
@@ -399,6 +401,7 @@ class OfficialWorkflow:
         if first > last:
             raise ValueError("start must not exceed end")
         selected = self._markets(markets)
+        self._precheck_not_flows()
         with self._runner_lock():
             with self.store.writer_lock():
                 self.store.initialize()
@@ -419,6 +422,7 @@ class OfficialWorkflow:
             self._day(expected_date) if expected_date else self._today(),
             self._markets(markets),
         )
+        self._precheck_not_flows()
         with self._runner_lock():
             with self.store.writer_lock():
                 self.store.initialize()
@@ -433,6 +437,7 @@ class OfficialWorkflow:
         self._validate_max(max_tasks)
         if lane not in {"quotes", "events"}:
             raise ValueError(f"lane {lane!r} is not implemented")
+        self._precheck_not_flows()
         if lane == "events":
             with self._runner_lock("events"):
                 with self.store.writer_lock():
@@ -496,15 +501,35 @@ class OfficialWorkflow:
         if self._setting("store_role") == "flows":
             raise ValueError("this store is a flows store; use the flows commands")
 
-    def _open_flows_store(self) -> None:
-        """Initialize (first use) or validate the flows store. Caller holds the writer lock."""
-        existed = (self.store.root / "state.sqlite3").exists()
-        self.store.initialize()
-        role = self._setting("store_role")
-        if existed and role != "flows":
+    def _precheck_not_flows(self) -> None:
+        """Refuse a flows store before any lockfile or DDL (read-only inspection)."""
+        if peek_store_role(self.store.root)[1] == "flows":
+            raise ValueError("this store is a flows store; use the flows commands")
+
+    def _precheck_flows(self, *, create: bool) -> bool:
+        """Read-only check before any lock/DDL; returns whether the store must be created."""
+        exists, role = peek_store_role(self.store.root)
+        if not exists:
+            if create:
+                return True
+            raise ValueError("flows store does not exist")
+        if role != "flows":
             raise ValueError("existing store has no store_role='flows'; refusing to use it")
-        if not existed:
+        return False
+
+    def _open_flows_store(self, *, create: bool = False) -> None:
+        """Create (flows_backfill only) or validate the flows store under the held locks."""
+        if self._precheck_flows(create=create):
+            self.store.initialize()
             self.store.insert_row("settings", {"key": "store_role", "value": "flows"})
+
+    @staticmethod
+    def _retry_after(retry_at: str, now: datetime) -> bool:
+        """True when ``retry_at`` (ISO; naive means UTC) is later than ``now``."""
+        parsed = datetime.fromisoformat(retry_at)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed > now
 
     def _flows_readonly(self) -> sqlite3.Connection:
         path = self.store.root / "state.sqlite3"
@@ -553,9 +578,10 @@ class OfficialWorkflow:
         gaps = {
             market: [d for d in weekdays if d not in session_sets[market]] for market in markets
         }
+        self._precheck_flows(create=True)
         with self._runner_lock("flows"):
             with self.store.writer_lock():
-                self._open_flows_store()
+                self._open_flows_store(create=True)
                 self._recover_flows()
                 tasks, planned_new = self._plan_flows(last, sessions)
             result = self._execute("flows:backfill", tasks, max_tasks)
@@ -565,6 +591,7 @@ class OfficialWorkflow:
 
     def flows_resume(self, max_tasks: int | None = None) -> dict[str, object]:
         self._validate_max(max_tasks)
+        self._precheck_flows(create=False)
         with self._runner_lock("flows"):
             with self.store.writer_lock():
                 self._open_flows_store()
@@ -576,6 +603,7 @@ class OfficialWorkflow:
     def flows_recheck_empty(self, end: str, max_tasks: int | None = None) -> dict[str, object]:
         self._validate_max(max_tasks)
         last = self._flows_end(end)
+        self._precheck_flows(create=False)
         with self._runner_lock("flows"):
             with self.store.writer_lock():
                 self._open_flows_store()
@@ -586,6 +614,7 @@ class OfficialWorkflow:
     def flows_unblock(self, source: str) -> dict[str, object]:
         if source not in {"twse", "tpex"}:
             raise ValueError("source must be twse or tpex")
+        self._precheck_flows(create=False)
         with self._runner_lock("flows"):
             with self.store.writer_lock():
                 self._open_flows_store()
@@ -597,7 +626,7 @@ class OfficialWorkflow:
                     if row is None:
                         raise ValueError(f"{source} has no recorded block")
                     if row["state"] in {"cooldown", "temporary"} and (
-                        not row["retry_at"] or row["retry_at"] > now.isoformat()
+                        not row["retry_at"] or self._retry_after(row["retry_at"], now)
                     ):
                         raise ValueError(
                             f"{source} cooldown has not expired (retry_at={row['retry_at']})"
