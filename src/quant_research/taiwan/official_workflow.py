@@ -21,6 +21,14 @@ from types import FrameType
 from . import official, sources
 from .storage import DEFAULT_ROOT, SQLiteStore, WriterBusyError
 
+FLOWS_START = "2018-01-02"
+FLOWS_DATASETS: dict[str, tuple[str, ...]] = {
+    "twse": ("T86", "MI_MARGN"),
+    "tpex": ("instiDailyTrade", "marginBalance"),
+}
+# Minimum seconds between requests to one source, by lane.
+THROTTLE_SECONDS = {"quotes": 2, "events": 2, "flows": 4}
+
 
 class OfficialWorkflow:
     def __init__(
@@ -78,6 +86,7 @@ class OfficialWorkflow:
         with self._runner_lock("events"):
             with self.store.writer_lock():
                 self.store.initialize()
+                self._refuse_flows_store()
                 self._recover_events()
                 tasks = self._plan_events(months, selected, refresh, datasets)
             return self._execute("events:sync", tasks, max_tasks)
@@ -118,6 +127,7 @@ class OfficialWorkflow:
         with self._runner_lock("events"):
             with self.store.writer_lock():
                 self.store.initialize()
+                self._refuse_flows_store()
                 self._recover_events()
                 active_text = self._setting("official_events_maintenance_active")
                 last_text = self._setting("official_events_maintenance_last")
@@ -392,6 +402,7 @@ class OfficialWorkflow:
         with self._runner_lock():
             with self.store.writer_lock():
                 self.store.initialize()
+                self._refuse_flows_store()
                 self._recover()
                 tasks = self._plan_dates(self._dates(first, last), selected, refresh)
             return self._execute("backfill", tasks, max_tasks)
@@ -411,6 +422,7 @@ class OfficialWorkflow:
         with self._runner_lock():
             with self.store.writer_lock():
                 self.store.initialize()
+                self._refuse_flows_store()
                 start = self._setting("official_quotes_start")
                 dates = self._dates(self._day(start), today) if start else [today]
                 self._recover()
@@ -425,6 +437,7 @@ class OfficialWorkflow:
             with self._runner_lock("events"):
                 with self.store.writer_lock():
                     self.store.initialize()
+                    self._refuse_flows_store()
                     self._recover_events()
                     with self.store.connect() as db:
                         legacy = db.execute(
@@ -446,6 +459,7 @@ class OfficialWorkflow:
         with self._runner_lock():
             with self.store.writer_lock():
                 self.store.initialize()
+                self._refuse_flows_store()
                 self._recover()
                 with self.store.connect() as db:
                     all_rows = db.execute(
@@ -474,6 +488,329 @@ class OfficialWorkflow:
                         "OR params NOT LIKE '%official-v1%'"
                     ).fetchone()[0]
             return self._execute("resume", tasks, max_tasks, legacy=int(legacy))
+
+    # ------------------------------------------------------------------ flows lane
+
+    def _refuse_flows_store(self) -> None:
+        """Existing (quotes/events) entry points must not touch a flows store."""
+        if self._setting("store_role") == "flows":
+            raise ValueError("this store is a flows store; use the flows commands")
+
+    def _open_flows_store(self) -> None:
+        """Initialize (first use) or validate the flows store. Caller holds the writer lock."""
+        existed = (self.store.root / "state.sqlite3").exists()
+        self.store.initialize()
+        role = self._setting("store_role")
+        if existed and role != "flows":
+            raise ValueError("existing store has no store_role='flows'; refusing to use it")
+        if not existed:
+            self.store.insert_row("settings", {"key": "store_role", "value": "flows"})
+
+    def _flows_readonly(self) -> sqlite3.Connection:
+        path = self.store.root / "state.sqlite3"
+        if not path.exists():
+            raise ValueError("flows store does not exist")
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            row = db.execute("SELECT value FROM settings WHERE key='store_role'").fetchone()
+        except sqlite3.Error as exc:
+            db.close()
+            raise ValueError(f"not a flows store: {exc}") from exc
+        if row is None or row[0] != "flows":
+            db.close()
+            raise ValueError("store has no store_role='flows'; refusing to use it")
+        return db
+
+    def _flows_end(self, end: str) -> str:
+        end = self._day(end)
+        if end < FLOWS_START:
+            raise ValueError(f"end must not be earlier than {FLOWS_START}")
+        return end
+
+    def flows_backfill(
+        self,
+        end: str,
+        sessions_by_market: Mapping[str, list[str] | tuple[str, ...]],
+        *,
+        max_tasks: int | None = None,
+    ) -> dict[str, object]:
+        self._validate_max(max_tasks)
+        last = self._flows_end(end)
+        if last >= self._today():
+            raise ValueError("end must be earlier than today (Asia/Taipei)")
+        markets = self._markets(list(sessions_by_market))
+        sessions: dict[str, list[str]] = {}
+        for market in markets:
+            days = {self._day(d) for d in sessions_by_market[market]}
+            sessions[market] = sorted(d for d in days if FLOWS_START <= d <= last)
+        weekdays = [
+            d for d in self._dates(FLOWS_START, last) if date.fromisoformat(d).weekday() < 5
+        ]
+        session_sets = {market: set(days) for market, days in sessions.items()}
+        gaps = {
+            market: [d for d in weekdays if d not in session_sets[market]] for market in markets
+        }
+        with self._runner_lock("flows"):
+            with self.store.writer_lock():
+                self._open_flows_store()
+                self._recover_flows()
+                tasks, planned_new = self._plan_flows(last, sessions)
+            result = self._execute("flows:backfill", tasks, max_tasks)
+        result["planned_new"] = planned_new
+        result["calendar_gaps"] = gaps
+        return result
+
+    def flows_resume(self, max_tasks: int | None = None) -> dict[str, object]:
+        self._validate_max(max_tasks)
+        with self._runner_lock("flows"):
+            with self.store.writer_lock():
+                self._open_flows_store()
+                self._recover_flows()
+                with self.store.connect() as db:
+                    tasks = self._flows_latest(db, ("pending", "failed"))
+            return self._execute("flows:resume", tasks, max_tasks)
+
+    def flows_recheck_empty(self, end: str, max_tasks: int | None = None) -> dict[str, object]:
+        self._validate_max(max_tasks)
+        last = self._flows_end(end)
+        with self._runner_lock("flows"):
+            with self.store.writer_lock():
+                self._open_flows_store()
+                self._recover_flows()
+                tasks = self._recheck_flows(last)
+            return self._execute("flows:recheck", tasks, max_tasks)
+
+    def flows_unblock(self, source: str) -> dict[str, object]:
+        if source not in {"twse", "tpex"}:
+            raise ValueError("source must be twse or tpex")
+        with self._runner_lock("flows"):
+            with self.store.writer_lock():
+                self._open_flows_store()
+                now = self.now().astimezone(UTC)
+                with self.store.connect() as db:
+                    row = db.execute(
+                        "SELECT * FROM source_blocks WHERE source=?", (source,)
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError(f"{source} has no recorded block")
+                    if row["state"] in {"cooldown", "temporary"} and (
+                        not row["retry_at"] or row["retry_at"] > now.isoformat()
+                    ):
+                        raise ValueError(
+                            f"{source} cooldown has not expired (retry_at={row['retry_at']})"
+                        )
+                    if row["state"] != "blocked":
+                        raise ValueError(f"{source} is not in state 'blocked' ({row['state']})")
+                    db.execute("UPDATE source_blocks SET state='cleared' WHERE source=?", (source,))
+                    note = {
+                        "at": now.isoformat(),
+                        "reason": row["reason"],
+                        "blocked_at": row["blocked_at"],
+                    }
+                    db.execute(
+                        "INSERT INTO settings(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (
+                            f"flows_unblocked:{source}",
+                            json.dumps(note, ensure_ascii=False, sort_keys=True),
+                        ),
+                    )
+        return {"source": source, "state": "cleared", **note}
+
+    def flows_status(self) -> dict[str, object]:
+        """Offline summary read through a read-only connection; never touches the network."""
+        db = self._flows_readonly()
+        try:
+            rows = db.execute(
+                "SELECT t.source,t.dataset,t.state,t.expected_date,s.validation_state "
+                "FROM tasks t LEFT JOIN snapshots s ON s.id=t.snapshot_id "
+                "WHERE t.kind='official_flow' AND t.edition="
+                "(SELECT MAX(u.edition) FROM tasks u WHERE u.logical_key=t.logical_key)"
+            ).fetchall()
+            settings = dict(db.execute("SELECT key,value FROM settings").fetchall())
+            blocks = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT source,state,reason,blocked_at,retry_at FROM source_blocks "
+                    "ORDER BY source"
+                )
+            ]
+            run = db.execute(
+                "SELECT id,kind,state,started_at,finished_at,error FROM runs "
+                "WHERE kind LIKE 'official-flows:%' ORDER BY started_at DESC,rowid DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            db.close()
+        datasets = []
+        for market, names in FLOWS_DATASETS.items():
+            for name in names:
+                counts = {"completed": 0, "empty_unverified": 0, "failed": 0, "pending": 0}
+                latest: str | None = None
+                for r in rows:
+                    if r["source"] != market or r["dataset"] != name:
+                        continue
+                    if r["state"] == "completed":
+                        key = (
+                            "completed"
+                            if r["validation_state"] == "valid"
+                            else "empty_unverified"
+                            if r["validation_state"] == "empty_unverified"
+                            else "other"
+                        )
+                        if key == "completed" and (latest is None or r["expected_date"] > latest):
+                            latest = str(r["expected_date"])
+                    else:
+                        key = str(r["state"])
+                    counts[key] = counts.get(key, 0) + 1
+                datasets.append(
+                    {
+                        "market": market,
+                        "dataset": name,
+                        "counts": counts,
+                        "latest_completed_date": latest,
+                        "flows_planned_through": settings.get(f"flows_planned_through:{market}"),
+                    }
+                )
+        return {
+            "store_role": "flows",
+            "datasets": datasets,
+            "source_blocks": blocks,
+            "last_run": dict(run) if run else None,
+        }
+
+    def _recover_flows(self) -> None:
+        stamp = self.now().astimezone(UTC).isoformat()
+        with self.store.connect() as db:
+            db.execute(
+                "UPDATE runs SET state='interrupted',updated_at=?,finished_at=?, "
+                "error='recovered stale flows run' WHERE state='running' "
+                "AND kind LIKE 'official-flows:%'",
+                (stamp, stamp),
+            )
+            db.execute(
+                "UPDATE tasks SET state='pending',error='recovered stale flows task' "
+                "WHERE state='running' AND kind='official_flow'"
+            )
+
+    @staticmethod
+    def _flows_latest(db: sqlite3.Connection, states: tuple[str, ...]) -> list[dict[str, object]]:
+        marks = ",".join("?" for _ in states)
+        rows = db.execute(
+            f"SELECT * FROM tasks t WHERE t.kind='official_flow' AND t.state IN ({marks}) "
+            "AND t.edition=(SELECT MAX(u.edition) FROM tasks u WHERE u.logical_key=t.logical_key) "
+            "ORDER BY t.expected_date DESC,t.source,t.dataset",
+            states,
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def _flow_identity(source: str, dataset: str, day: str) -> tuple[str, str]:
+        params = {
+            "pipeline": "official-v1",
+            "lane": "flows",
+            "request": {"date": day},
+            "context": {},
+        }
+        encoded = json.dumps(params, sort_keys=True, separators=(",", ":"))
+        logical = hashlib.sha256(
+            json.dumps(
+                ["official-v1", "flows", source, dataset, params["request"]],
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        return encoded, logical
+
+    @staticmethod
+    def _flow_order(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
+        tasks = sorted(tasks, key=lambda t: (str(t["source"]), str(t["dataset"])))
+        return sorted(tasks, key=lambda t: str(t["expected_date"]), reverse=True)
+
+    def _plan_flows(
+        self, end: str, sessions: Mapping[str, list[str]]
+    ) -> tuple[list[dict[str, object]], int]:
+        """Create missing keys for every session in [FLOWS_START, end]; keep pending ones."""
+        planned: list[dict[str, object]] = []
+        created = 0
+        with self.store.connect() as db:
+            for market, days in sessions.items():
+                for day in days:
+                    for dataset in FLOWS_DATASETS[market]:
+                        encoded, logical = self._flow_identity(market, dataset, day)
+                        row = db.execute(
+                            "SELECT * FROM tasks WHERE logical_key=? ORDER BY edition DESC LIMIT 1",
+                            (logical,),
+                        ).fetchone()
+                        if row is None:
+                            task_id = uuid.uuid4().hex
+                            db.execute(
+                                "INSERT INTO tasks(id,logical_key,edition,source,dataset,params,"
+                                "kind,state,expected_date) VALUES(?,?,?,?,?,?,?,?,?)",
+                                (
+                                    task_id,
+                                    logical,
+                                    1,
+                                    market,
+                                    dataset,
+                                    encoded,
+                                    "official_flow",
+                                    "pending",
+                                    day,
+                                ),
+                            )
+                            row = db.execute(
+                                "SELECT * FROM tasks WHERE id=?", (task_id,)
+                            ).fetchone()
+                            created += 1
+                        if row["state"] == "pending":
+                            planned.append(dict(row))
+                key = f"flows_planned_through:{market}"
+                current = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+                if current is None or current[0] < end:
+                    db.execute(
+                        "INSERT INTO settings(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, end),
+                    )
+        return self._flow_order(planned), created
+
+    def _recheck_flows(self, end: str) -> list[dict[str, object]]:
+        """New editions for 待查 keys (completed + empty_unverified) in [FLOWS_START, end]."""
+        planned: list[dict[str, object]] = []
+        with self.store.connect() as db:
+            rows = db.execute(
+                "SELECT t.* FROM tasks t JOIN snapshots s ON s.id=t.snapshot_id "
+                "WHERE t.kind='official_flow' AND t.state='completed' "
+                "AND s.validation_state='empty_unverified' "
+                "AND t.expected_date BETWEEN ? AND ? "
+                "AND t.edition="
+                "(SELECT MAX(u.edition) FROM tasks u WHERE u.logical_key=t.logical_key)",
+                (FLOWS_START, end),
+            ).fetchall()
+            for row in rows:
+                task_id = uuid.uuid4().hex
+                db.execute(
+                    "INSERT INTO tasks(id,logical_key,edition,source,dataset,params,kind,state,"
+                    "expected_date) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        task_id,
+                        row["logical_key"],
+                        row["edition"] + 1,
+                        row["source"],
+                        row["dataset"],
+                        row["params"],
+                        "official_flow",
+                        "pending",
+                        row["expected_date"],
+                    ),
+                )
+                planned.append(
+                    dict(db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+                )
+        return self._flow_order(planned)
 
     @staticmethod
     def _envelope_lane(encoded: str, lane: str) -> bool:
@@ -824,7 +1161,11 @@ class OfficialWorkflow:
                 dict(
                     id=run_id,
                     kind=(
-                        "official-events:" if command.startswith("events:") else "official-quotes:"
+                        "official-events:"
+                        if command.startswith("events:")
+                        else "official-flows:"
+                        if command.startswith("flows:")
+                        else "official-quotes:"
                     )
                     + command.split(":", 1)[-1],
                     started_at=stamp,
@@ -1008,6 +1349,7 @@ class OfficialWorkflow:
         envelope = json.loads(str(task["params"]))
         request = envelope["request"]
         day = str(request.get("date", request.get("start_date", "")))
+        interval = THROTTLE_SECONDS.get(str(envelope.get("lane")), 2)
         attempt = 0
         while attempt < 3:
             if self._stop.is_set():
@@ -1047,7 +1389,7 @@ class OfficialWorkflow:
                             )
                 if latest:
                     wait = (
-                        2
+                        interval
                         - (
                             self.now().astimezone(UTC) - datetime.fromisoformat(latest[0])
                         ).total_seconds()
@@ -1099,7 +1441,7 @@ class OfficialWorkflow:
                     and (
                         self.now().astimezone(UTC) - datetime.fromisoformat(latest[0])
                     ).total_seconds()
-                    < 2
+                    < interval
                 ):
                     continue
                 with self.store.writer_lock():
@@ -1147,7 +1489,11 @@ class OfficialWorkflow:
                                 dataset=dataset,
                                 params=envelope,
                                 safe_url=raw.url,
-                                scope_key=f"official-v1:quotes:{source}:{dataset}:{day}",
+                                scope_key=(
+                                    f"official-v1:flows:{source}:{dataset}:{day}"
+                                    if envelope.get("lane") == "flows"
+                                    else f"official-v1:quotes:{source}:{dataset}:{day}"
+                                ),
                                 fetched_at=raw.fetched_at,
                                 http_status=raw.status,
                                 sha256=raw.sha256,
@@ -1469,6 +1815,8 @@ class OfficialWorkflow:
         scope = (
             f"official-v1:events:{raw.source}:{raw.dataset}:{digest}"
             if env.get("lane") == "events"
+            else f"official-v1:flows:{raw.source}:{raw.dataset}:{day}"
+            if env.get("lane") == "flows"
             else f"official-v1:quotes:{raw.source}:{raw.dataset}:{day}"
         )
         with self.store.writer_lock():

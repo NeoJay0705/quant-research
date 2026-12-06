@@ -1282,6 +1282,33 @@ def _market(db: sqlite3.Connection, market: str) -> sqlite3.Row:
     return cast(sqlite3.Row, row)
 
 
+def market_sessions(cache_path: Path, market: str, start: str, end: str) -> list[str]:
+    """Observed sessions of one market within [start, end]; read-only.
+
+    Raises CacheCoverageError unless the range lies inside [coverage_start, built_through].
+    """
+    first, last = iso_date(start, "start"), iso_date(end, "end")
+    if first > last:
+        raise ResearchInputError("start must not be after end")
+    db = _connect_read(cache_path)
+    try:
+        m = _market(db, market)
+        if first < m["coverage_start"] or last > m["built_through"]:
+            raise CacheCoverageError(
+                "requested range outside cache coverage "
+                f"[{m['coverage_start']}, {m['built_through']}]"
+            )
+        return [
+            str(r[0])
+            for r in db.execute(
+                "SELECT date FROM sessions WHERE market=? AND date BETWEEN ? AND ? ORDER BY date",
+                (market, first, last),
+            )
+        ]
+    finally:
+        db.close()
+
+
 def cache_status(cache_path: Path) -> tuple[CacheStatus, ...]:
     db = _connect_read(cache_path)
     try:

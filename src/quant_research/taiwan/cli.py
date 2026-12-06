@@ -79,6 +79,23 @@ def parser() -> argparse.ArgumentParser:
     schedule = sub.add_parser("write-schedule")
     schedule.add_argument("--directory", required=True)
     schedule.add_argument("--lane", choices=("quotes", "events", "all"), default="quotes")
+    fb = sub.add_parser("flows-backfill")
+    fb.add_argument("--flows-root", required=True)
+    fb.add_argument("--calendar-cache", required=True)
+    fb.add_argument("--end", required=True)
+    fb.add_argument("--max-tasks", type=int)
+    fr = sub.add_parser("flows-resume")
+    fr.add_argument("--flows-root", required=True)
+    fr.add_argument("--max-tasks", type=int)
+    fe = sub.add_parser("flows-recheck-empty")
+    fe.add_argument("--flows-root", required=True)
+    fe.add_argument("--end", required=True)
+    fe.add_argument("--max-tasks", type=int)
+    fs = sub.add_parser("flows-status")
+    fs.add_argument("--flows-root", required=True)
+    fu = sub.add_parser("flows-unblock")
+    fu.add_argument("--flows-root", required=True)
+    fu.add_argument("--source", required=True, choices=("twse", "tpex"))
     return p
 
 
@@ -136,6 +153,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif args.command == "availability":
             result = data.availability(args.start, args.end, source=args.source)
+        elif args.command.startswith("flows-"):
+            flows = OfficialWorkflow(args.flows_root)
+            if args.command == "flows-backfill":
+                # Lazy import: the research package is only needed to read the calendar cache.
+                from pathlib import Path
+
+                from quant_research.research.cache import market_sessions
+
+                from .official_workflow import FLOWS_START
+
+                cache = Path(args.calendar_cache)
+                result = flows.flows_backfill(
+                    args.end,
+                    {
+                        market: market_sessions(cache, market, FLOWS_START, args.end)
+                        for market in ("twse", "tpex")
+                    },
+                    max_tasks=args.max_tasks,
+                )
+            elif args.command == "flows-resume":
+                result = flows.flows_resume(args.max_tasks)
+            elif args.command == "flows-recheck-empty":
+                result = flows.flows_recheck_empty(args.end, args.max_tasks)
+            elif args.command == "flows-unblock":
+                result = flows.flows_unblock(args.source)
+            else:
+                result = flows.flows_status()
         else:
             workflow = OfficialWorkflow(args.root)
             if args.command == "sync":
