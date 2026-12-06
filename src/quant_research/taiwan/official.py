@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from typing import Any, cast
 from urllib.parse import urlencode
 
-from . import sources
+from . import official_flows, sources
 
 URLS = {
     ("twse", "MI_INDEX"): "https://www.twse.com.tw/exchangeReport/MI_INDEX",
@@ -26,6 +26,10 @@ URLS = {
     ("twse", "TWTAVUDetail"): "https://www.twse.com.tw/rwd/zh/reducation/TWTAVUDetail",
     ("twse", "TWTB8UDetail"): "https://www.twse.com.tw/rwd/zh/change/TWTB8UDetail",
     ("twse", "TWTB7UDetail"): "https://www.twse.com.tw/rwd/zh/change/TWTB7UDetail",
+    ("twse", "T86"): "https://www.twse.com.tw/rwd/zh/fund/T86",
+    ("twse", "MI_MARGN"): "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN",
+    ("tpex", "instiDailyTrade"): "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade",
+    ("tpex", "marginBalance"): "https://www.tpex.org.tw/www/zh-tw/margin/balance",
 }
 
 
@@ -84,6 +88,10 @@ def _params(source: str, ds: str, p: dict[str, str]) -> dict[str, str]:
             {"symbol", "stop_date", "resume_date"},
         ),
         "TWTB7UDetail": ({"symbol", "file_date"}, {"symbol", "file_date"}),
+        "T86": ({"date"}, {"date"}),
+        "MI_MARGN": ({"date"}, {"date"}),
+        "instiDailyTrade": ({"date"}, {"date"}),
+        "marginBalance": ({"date"}, {"date"}),
     }
     required, allowed = contracts[ds]
     if not required <= p.keys() or set(p) != allowed:
@@ -120,6 +128,12 @@ def _params(source: str, ds: str, p: dict[str, str]) -> dict[str, str]:
         result.update(response="json", type="ALLBUT0999")
     elif ds == "dailyQuotes":
         result.update(id="EW", response="json")
+    elif ds == "T86":
+        result.update(selectType="ALLBUT0999", response="json")
+    elif ds == "MI_MARGN":
+        result.update(selectType="ALL", response="json")
+    elif ds == "instiDailyTrade":
+        result.update(type="Daily", sect="EW", response="json")
     else:
         result["response"] = "json"
     return result
@@ -195,6 +209,16 @@ def parse(raw: RawBatch, params: dict[str, str]) -> OfficialBatch:
     if stat in {"403", "429"}:
         raise (sources.AccessBlockedError if stat == "403" else sources.QuotaError)(
             "official envelope refusal", raw
+        )
+    if raw.dataset is not None and (raw.source, raw.dataset) in official_flows.FLOW_DATASETS:
+        try:
+            _params(raw.source, raw.dataset, dict(params))
+            request_date = _ymd(params["date"])
+        except (KeyError, TypeError, ValueError):
+            raise sources.ContractError("invalid flow request parameters", raw) from None
+        flow = official_flows.parse_flow(raw, doc, request_date)
+        return OfficialBatch(
+            flow.records, flow.coverage_state, flow.actual_date, warnings=flow.warnings
         )
     if (
         raw.source == "twse"
