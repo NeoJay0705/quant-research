@@ -7,6 +7,11 @@ import json
 import sys
 from collections.abc import Sequence
 
+from .derivatives import derive as deriv_derive
+from .derivatives import plan as deriv_plan
+from .derivatives import report as deriv_report
+from .derivatives.runner import BusyError
+from .derivatives.runner import Runner as DerivRunner
 from .official_workflow import OfficialWorkflow
 from .schedule import write_units
 from .storage import DEFAULT_ROOT, TaiwanData, WriterBusyError
@@ -96,6 +101,40 @@ def parser() -> argparse.ArgumentParser:
     fu = sub.add_parser("flows-unblock")
     fu.add_argument("--flows-root", required=True)
     fu.add_argument("--source", required=True, choices=("twse", "tpex"))
+    db = sub.add_parser(
+        "deriv-backfill", help="download and store derivatives, warrant and odd-lot data"
+    )
+    db.add_argument("--deriv-root", required=True)
+    db.add_argument("--calendar-cache", required=True)
+    db.add_argument("--start", required=True)
+    db.add_argument("--end", required=True)
+    db.add_argument("--datasets", help="comma separated subset of D1..D8 (default: all)")
+    db.add_argument("--quotes-root", help="read TPEx daily quotes from this local store first")
+    db.add_argument("--init", action="store_true", help="create the root directory")
+    db.add_argument("--max-requests", type=int)
+    dr = sub.add_parser("deriv-resume", help="continue pending and failed download units")
+    dr.add_argument("--deriv-root", required=True)
+    dr.add_argument("--quotes-root")
+    dr.add_argument("--max-requests", type=int)
+    ds = sub.add_parser("deriv-status", help="read-only download status of a derivatives root")
+    ds.add_argument("--deriv-root", required=True)
+    dd = sub.add_parser(
+        "deriv-derive",
+        help="rebuild security names, futures contract mapping and adjusted-contract periods",
+    )
+    dd.add_argument("--deriv-root", required=True)
+    dd.add_argument("--quotes-root", required=True, help="official quotes store (opened read-only)")
+    dp = sub.add_parser(
+        "deriv-report", help="read-only row counts, missing days, null rates and mapping coverage"
+    )
+    dp.add_argument("--deriv-root", required=True)
+    dp.add_argument("--calendar-cache", required=True)
+    dp.add_argument(
+        "--counts-only-from",
+        metavar="YYYY-MM-DD",
+        help="from this date on, report only row counts and missing days",
+    )
+    dp.add_argument("--out", help="write the JSON report to this file (default: stdout)")
     return p
 
 
@@ -153,6 +192,50 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif args.command == "availability":
             result = data.availability(args.start, args.end, source=args.source)
+        elif args.command == "deriv-derive":
+            result = deriv_derive.derive(args.deriv_root, args.quotes_root)
+        elif args.command == "deriv-report":
+            from pathlib import Path
+
+            from quant_research.research.cache import market_sessions
+
+            cache = Path(args.calendar_cache)
+            report = deriv_report.build_report(
+                args.deriv_root,
+                lambda market, start, end: market_sessions(cache, market, start, end),
+                counts_only_from=args.counts_only_from,
+            )
+            if args.out is None:
+                result = report
+            else:
+                Path(args.out).write_text(
+                    json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+                )
+                result = {"written": args.out}
+        elif args.command.startswith("deriv-"):
+            runner = DerivRunner(args.deriv_root, quotes_root=getattr(args, "quotes_root", None))
+            if args.command == "deriv-backfill":
+                from pathlib import Path
+
+                from quant_research.research.cache import market_sessions
+
+                deriv_plan.check_window(args.start, args.end, runner.today())
+                cache = Path(args.calendar_cache)
+                result = runner.backfill(
+                    args.start,
+                    args.end,
+                    deriv_plan.parse_datasets(args.datasets),
+                    {
+                        market: market_sessions(cache, market, args.start, args.end)
+                        for market in ("twse", "tpex")
+                    },
+                    init=args.init,
+                    max_requests=args.max_requests,
+                )
+            elif args.command == "deriv-resume":
+                result = runner.resume(args.max_requests)
+            else:
+                result = runner.status()
         elif args.command.startswith("flows-"):
             flows = OfficialWorkflow(args.flows_root)
             if args.command == "flows-backfill":
@@ -211,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 result = workflow.resume(args.max_tasks, lane=args.lane)
         print(json.dumps(result, ensure_ascii=False, default=str))
+        if isinstance(result, dict) and result.get("message"):
+            print(result["message"], file=sys.stderr)
         if isinstance(result, dict) and result.get("state") in {
             "failed",
             "blocked",
@@ -219,7 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         }:
             return 1
         return 0
-    except WriterBusyError as exc:
+    except (WriterBusyError, BusyError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 75
     except ValueError as exc:
