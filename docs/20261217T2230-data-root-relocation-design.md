@@ -1,6 +1,6 @@
 # 資料根目錄搬回專案（data-root-relocation）設計
 
-狀態：草案，待使用者確認。需求：`docs/20261217T2226-data-root-relocation-requirements.md`。路徑除 `~/...` 外皆相對於 git root。
+狀態：使用者已確認；T1～T3 完成（2026-12-17）。需求：`docs/20261217T2226-data-root-relocation-requirements.md`。路徑除 `~/...` 外皆相對於 git root。
 
 ## D1 預設資料根目錄（R5）
 
@@ -29,6 +29,9 @@
 - 程式與測試：`storage.py`、`workflow.py`、`official_workflow.py`、`schedule.py`、`cli.py`、`results.py`、`tests/test_research_results.py`，以及新增 `default_root()` 的測試。
 - 文件（現況）：`README.md`、`AGENT.md`、`docs/project-design.md`、`docs/dataset-local-validation-usage.md`、`docs/robot-first-strategy-research-usage.md`。
 - 被 git 忽略、不 commit：四個研究目錄（`model-research/<研究>/config.json`）的 `etf_db`，改成 `artifacts/taiwan-official/state.sqlite3`（與同檔其他欄位一樣使用相對 repo root 的寫法）；`model-research/data-catchup/data-catchup-runbook.md`。
+- 實作前查證的修正（2026-12-17 22:38）：
+  - 其中兩個研究（另有一個研究共用其中一份 config）用 `Path(cfg["etf_db"])` 開檔，相對路徑會依工作目錄解析，所以 `etf_db` 改寫新位置的絕對路徑。這些 config 被 git 忽略，不會進 repo。
+  - 四個研究的 `ledger.md` 實驗卡記錄了 config sha256（和目前檔案相同）。改 `etf_db` 會讓之後重跑時的 config 雜湊和實驗卡不同。待使用者決定處理方式。
 - 不改（R8）：其餘已完成的 requirements/design 文件、`results/**/run.json`、`artifacts/` 內既有紀錄。
 
 ## 驗證（每項都對應一條需求，缺一項就無法證明該需求）
@@ -42,3 +45,8 @@
 | V5 | 搬移後在 `/tmp` 執行 `uv run --project <repo> quant-data status`（不帶 `--root`），輸出和搬移前在舊路徑執行的結果相同 | R1、R5 | 實際執行的 CLI 讀到同一份資料 |
 | V6 | 4 個 config 的 `etf_db` 指向的檔案存在，且 inode 與 V4 相同；R7 清單內的檔案已沒有舊路徑 | R7 | 現役研究不會讀不到 DB |
 | V7 | 全套 pytest、ruff、mypy 通過 | 回歸 | 確認改簽名沒有破壞其他呼叫端 |
+
+## 實作後補充（T3 review）
+
+- `docs/taiwan-equity-data-design.md` 自述「說明現存實作」，且 `docs/project-design.md` 指向它查預設值，因此歸為現況文件（R3），已更新預設 root 與範例；不屬 R8 的歷史文件。
+- 另一個進行中的研究，其資料庫路徑設定已以新路徑為第一順位，本次不改。

@@ -106,8 +106,8 @@ CLI entry point 為 `quant-data` / `python -m quant_research.taiwan`。`status`�
 
 ```sh
 # 範例命令，會寫入所指定資料根目錄；執行前須另有明確授權
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan sync-events --start 2026-10-01 --end 2026-10-22 --markets twse tpex
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan resume --lane events
+uv run --locked quant-data sync-events --start 2026-10-01 --end 2026-10-22 --markets twse tpex
+uv run --locked quant-data resume --lane events
 ```
 
 唯讀簡例與開發檢查見 [`README.md`](../README.md)。任何命令都不授權 production 全期回補、開啟 timer、刪檔或改寫外部 evidence。
@@ -161,7 +161,7 @@ uv run --locked quant-data --root ~/.local/share/quant-research/taiwan resume --
 | `maintain-events` | 近期事件維護和既有 scope 輪巡 | 寫入；預設與 no-op 語意見第 4 節。 |
 | `write-schedule` | 建立 systemd unit 檔 | 寫指定目錄，但不執行 systemctl。 |
 
-僅 `observation_universe`、`availability`、`corporate_actions` 的來源／日期參數在讀取 root 前驗證；不概括至 simple／legacy API/CLI。預設 root 為 `~/.local/share/quant-research/taiwan/`；root 缺失時唯讀報告回空／錯誤結果而不建 DB。不要將 CLI 範例當作新的資料取得授權。
+僅 `observation_universe`、`availability`、`corporate_actions` 的來源／日期參數在讀取 root 前驗證；不概括至 simple／legacy API/CLI。預設 root 為 repo 根目錄下的 `artifacts/taiwan-official/`（由套件檔案位置解析，與工作目錄無關；source checkout 以外必須指定 root）；root 缺失時唯讀報告回空／錯誤結果而不建 DB。不要將 CLI 範例當作新的資料取得授權。
 
 ## 11. API、儲存邊界與報告契約
 
@@ -170,10 +170,9 @@ uv run --locked quant-data --root ~/.local/share/quant-research/taiwan resume --
 Python 唯讀用法：
 
 ```python
-from pathlib import Path
 from quant_research.taiwan.storage import TaiwanData
 
-data = TaiwanData(Path("~/.local/share/quant-research/taiwan").expanduser())
+data = TaiwanData()  # 預設 root：artifacts/taiwan-official/
 universe = data.observation_universe("2026-10-22", source="official")
 availability = data.availability("2026-10-01", "2026-10-22", source="official")
 actions = data.corporate_actions(source="official")
