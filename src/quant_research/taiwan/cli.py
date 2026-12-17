@@ -14,12 +14,12 @@ from .derivatives.runner import BusyError
 from .derivatives.runner import Runner as DerivRunner
 from .official_workflow import OfficialWorkflow
 from .schedule import write_units
-from .storage import DEFAULT_ROOT, TaiwanData, WriterBusyError
+from .storage import TaiwanData, WriterBusyError
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="quant-data")
-    p.add_argument("--root", default=str(DEFAULT_ROOT))
+    p.add_argument("--root", default=None)
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("sync")
     s.add_argument("--expected-date")

@@ -13,6 +13,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from quant_research.taiwan.storage import default_root
+
 from .backtest import RunResult
 from .models import ResearchError
 from .performance import summarize
@@ -92,7 +94,10 @@ def _validate_destination(run: RunResult, requested: Path) -> Path:
         raise ResearchSaveError(f"destination already exists: {absolute}")
     destination = absolute.resolve(strict=False)
     protected = [Path(value).expanduser().resolve() for value in run.protected_input_dirs]
-    protected.append((Path.home() / ".local/share/quant-research/taiwan").resolve())
+    try:
+        protected.append(default_root().resolve())
+    except ValueError:
+        pass
     if any(_is_within(destination, root) for root in protected):
         raise ResearchSaveError(f"destination is within protected input storage: {destination}")
     return destination

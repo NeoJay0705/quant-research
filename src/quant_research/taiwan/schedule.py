@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from .storage import DEFAULT_ROOT
+from .storage import default_root
 
 SERVICE_NAME = "quant-research-taiwan.service"
 TIMER_NAME = "quant-research-taiwan.timer"
@@ -34,7 +34,7 @@ def _directive_escape(value: str) -> str:
 def render_units(
     *,
     directory: str | os.PathLike[str],
-    root: str | os.PathLike[str] = DEFAULT_ROOT,
+    root: str | os.PathLike[str] | None = None,
     project_dir: str | os.PathLike[str] | None = None,
     python: str | os.PathLike[str] = sys.executable,
     lane: str = "quotes",
@@ -42,7 +42,7 @@ def render_units(
     """Return unit filename/content pairs for the selected paths."""
     if lane not in {"quotes", "events", "all"}:
         raise ValueError("lane must be quotes, events, or all")
-    data_root = _validate_path(Path(root).expanduser())
+    data_root = _validate_path(default_root() if root is None else Path(root).expanduser())
     workdir = _validate_path(Path(project_dir or Path.cwd()).expanduser())
     _validate_path(Path(directory).expanduser())
     interpreter = os.fspath(Path(python).expanduser())

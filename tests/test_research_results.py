@@ -13,6 +13,7 @@ from quant_research.research.backtest import CostModel, MarketOrder, RunResult, 
 from quant_research.research.data import ResearchData
 from quant_research.research.models import Bar
 from quant_research.research.results import ResearchSaveError, save_run
+from quant_research.taiwan.storage import default_root
 
 
 def _run(*, protected: tuple[str, ...] = (), program_path: str = __file__) -> RunResult:
@@ -161,7 +162,7 @@ def test_reject_existing_protected_default_and_symlink_targets(tmp_path, monkeyp
     ):
         with pytest.raises(ResearchSaveError):
             save_run(run, target)
-    production = Path.home() / ".local/share/quant-research/taiwan" / "unsafe-test-target"
+    production = default_root() / "unsafe-test-target"
     with pytest.raises(ResearchSaveError):
         save_run(_run(), production)
     parent = tmp_path / "real-parent"

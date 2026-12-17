@@ -20,7 +20,7 @@
 
 ### 維運及安全規範
 
-- Production 根目錄預設 `~/.local/share/quant-research/taiwan/`，CLI 可用 `--root` 覆寫。raw 不自動刪除；source-validation 外部資料與 production 根目錄不同，文件不移動或改寫那些資料。
+- Production 根目錄預設 `artifacts/taiwan-official/`（repo 根目錄下），CLI 可用 `--root` 覆寫。raw 不自動刪除；source-validation 證據存放於 `artifacts/source-validation/`，下載執行紀錄存放於 `artifacts/taiwan-official-download-runs/`，這些資料不改寫。
 - 唯讀交易邊界：`TaiwanData.corporate_actions` 負責唯讀連線、`BEGIN` 及 finally close；`reports._open` 開啟觀察股池／可用性報告的唯讀交易，由 `availability` 將同一連線傳給 `storage._corporate_actions_read(db, ...)`。該 helper 不自行連線或開始交易；不將此契約概括到其他簡單查詢。SQLite 可管理 live WAL/SHM；不要用 `immutable=1` 或手動刪除側檔。
 - `write-schedule` 只寫 unit 檔，不安裝、啟用或啟動 timer。Quotes unit 為台北 20:30、events 為 20:45，皆 `Persistent=true`、最多隨機延遲 5 分鐘；events service 固定 `--max-tasks 500`。產生單位不等於核准生產排程。
 - 禁止硬編碼 secrets；來源拒絕或封鎖不得透過替換 URL、UA、代理或非核准來源繞過。
@@ -31,10 +31,10 @@
 由專案目錄執行唯讀報告前先確定根目錄。簡要命令：
 
 ```sh
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan status
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan observation-universe --date 2026-10-22 --source official
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan availability --start 2026-10-01 --end 2026-10-22
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan corporate-actions
+uv run --locked quant-data status
+uv run --locked quant-data observation-universe --date 2026-10-22 --source official
+uv run --locked quant-data availability --start 2026-10-01 --end 2026-10-22
+uv run --locked quant-data corporate-actions
 ```
 
 讀取狀態及報告不代表資料完整。`sync`、`backfill`、`sync-events`、`resume`、`maintain-events` 會寫入任務／資料；執行前須確認 root、scope、來源與執行授權。`write-schedule` 會建立 unit 檔案，可能寫入指定目錄，但不安裝或啟用。CLI 參數詳見 [`cli.py`](../src/quant_research/taiwan/cli.py)；操作語意與數值預設詳見[台股設計](taiwan-equity-data-design.md)。

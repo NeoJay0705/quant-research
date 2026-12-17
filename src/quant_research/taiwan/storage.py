@@ -15,7 +15,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-DEFAULT_ROOT = Path.home() / ".local/share/quant-research/taiwan"
+
+def default_root() -> Path:
+    """Return the source-checkout default data root without touching the filesystem."""
+    repo = Path(__file__).resolve().parents[3]
+    if (repo / "pyproject.toml").is_file() and (repo / "src" / "quant_research").is_dir():
+        return repo / "artifacts" / "taiwan-official"
+    raise ValueError(
+        "no default data root outside the source checkout; pass --root (or root=) explicitly"
+    )
+
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -71,8 +81,8 @@ class RawStorageError(RuntimeError):
 class SQLiteStore:
     """Explicitly initialized writable store. Construction has no filesystem effects."""
 
-    def __init__(self, root: str | Path = DEFAULT_ROOT) -> None:
-        self.root = Path(root).expanduser()
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = default_root() if root is None else Path(root).expanduser()
 
     def initialize(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -547,8 +557,8 @@ def refuse_flows_store(db: sqlite3.Connection) -> None:
 class TaiwanData:
     """Read-only facade. Construction does not open, create, or inspect the root."""
 
-    def __init__(self, root: str | Path = DEFAULT_ROOT) -> None:
-        self.root = Path(root).expanduser()
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = default_root() if root is None else Path(root).expanduser()
 
     def observation_universe(
         self, date: str, *, source: str = "official", limit: int = 20000, offset: int = 0

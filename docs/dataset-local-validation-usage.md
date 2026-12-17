@@ -16,7 +16,7 @@
 
 ```sh
 uv run --locked python scripts/dataset_local_validation.py \
-  --root ~/.local/share/quant-research/taiwan \
+  --root artifacts/taiwan-official \
   discover --start 2022-09-01 --end 2022-10-31 --max-candidates 2
 ```
 
@@ -28,7 +28,7 @@ uv run --locked python scripts/dataset_local_validation.py \
 
 ```sh
 uv run --locked python scripts/dataset_local_validation.py \
-  --root ~/.local/share/quant-research/taiwan \
+  --root artifacts/taiwan-official \
   verify --market twse --symbol 2368 \
   --start 2022-09-01 --end 2022-09-30
 ```
@@ -56,7 +56,7 @@ uv run --locked python scripts/dataset_local_validation.py \
 
 ```sh
 uv run --locked python scripts/dataset_local_validation.py \
-  --root ~/.local/share/quant-research/taiwan inventory
+  --root artifacts/taiwan-official inventory
 ```
 
 沒有日期參數，盤點指定根目錄全部已保存的官方命名空間資料，不執行全量 `iter_series`。此工具只處理操作者指定的可信本機DB，不是未信任上傳／多租戶服務；snapshot metadata、事件去重、診斷及輸出會隨全庫規模成長，沒有固定記憶體／輸出上限，執行前須評估資源。可能產生較大磁碟 I/O；本次約26.4GB DB的執行時間為142秒，不能據此保證其他主機或未來資料量的耗時。

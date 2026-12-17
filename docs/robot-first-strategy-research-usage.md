@@ -37,11 +37,11 @@ uv run --locked python examples/research/ranking.py
 ## 3. 明確載入本機台股資料（唯讀）
 
 ```python
-from pathlib import Path
 from quant_research import research
+from quant_research.taiwan.storage import default_root
 
 data = research.load_taiwan(
-    root=Path.home() / ".local/share/quant-research/taiwan",
+    root=default_root(),
     market="twse",  # 或 tpex；一次一個市場
     symbols=("2368", "3356"),  # 必須明確，不以空值表示全市場
     start_date="2022-09-01",  # load範圍，可含暖身

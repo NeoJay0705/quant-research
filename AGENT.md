@@ -17,7 +17,7 @@
 - 全部 write CLI 需確認 root/scope/授權；不因 403、captcha、429 或來源未知而換入口、UA、proxy 或繞過限制。`data.gov.tw` 不是官方 pipeline 的 retry/fallback。
 
 ## 資料與操作安全
-- 預設 production root 為 `~/.local/share/quant-research/taiwan/`，CLI `--root` 可覆寫；raw 不自動刪除。不要未經明確核准刪除 raw、中間產物、DB 或外部 evidence。Git ignore 不是備份或 retention 政策。
+- 預設 production root 為 `artifacts/taiwan-official/`，CLI `--root` 可覆寫；raw 不自動刪除。不要未經明確核准刪除 raw、中間產物、DB 或外部 evidence。Git ignore 不是備份或 retention 政策。
 - 唯讀報告 API 以 `mode=ro` transaction 讀取；SQLite 可管理 live WAL/SHM。不要用 `immutable=1` 讀 live DB，勿建議刪 WAL/SHM。不要將單一 API 的 transaction 聲明擴張到 legacy simple query。
 - `maintain-events` 預設最近兩個固定曆月（含本月）、輪巡已規劃舊 scope、detail TTL 7 日；同日同政策 no-op。`write-schedule --lane quotes|events|all` 僅寫 units：台北 20:30 quotes、20:45 events、最多隨機延遲 5 分鐘；events unit max tasks 500。不得安裝／啟用 timer 或啟動新 production 回補，除非另有明確授權。
 - 新增 CLI 或執行建議須清楚標示讀取或寫入行為。不得將取得完成、成功空回應或局部公式核對表述成來源不存在、完整覆蓋或已驗證報酬。

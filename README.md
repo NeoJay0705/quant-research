@@ -67,13 +67,13 @@ uv build --no-sources
 
 ## 安全操作
 
-預設台股資料根目錄為 `~/.local/share/quant-research/taiwan/`，可透過 `--root` 覆寫。互動式 CLI 不會自動強制既有資料目錄或 SQLite 檔案的權限；在共用主機上，首次建立資料前應於執行命令的 shell 設定 `umask 077`，並使用僅自己可存取的資料根目錄。此設定不會收緊既有檔案／目錄的權限；既有部署需另行檢查擁有者、權限及 ACL。產生的 systemd service 已設定 `UMask=0077`。下列報告命令為讀取用途；缺少 root/DB 時不應建立 DB：
+預設台股資料根目錄為 repo 根目錄下的 `artifacts/taiwan-official/`（由套件檔案位置解析，與目前工作目錄無關；在 source checkout 以外安裝時必須指定 `--root`），可透過 `--root` 覆寫。互動式 CLI 不會自動強制既有資料目錄或 SQLite 檔案的權限；在共用主機上，首次建立資料前應於執行命令的 shell 設定 `umask 077`，並使用僅自己可存取的資料根目錄。此設定不會收緊既有檔案／目錄的權限；既有部署需另行檢查擁有者、權限及 ACL。產生的 systemd service 已設定 `UMask=0077`。下列報告命令為讀取用途；缺少 root/DB 時不應建立 DB：
 
 ```sh
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan status
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan observation-universe --date 2026-10-22 --source official
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan availability --start 2026-10-01 --end 2026-10-22
-uv run --locked quant-data --root ~/.local/share/quant-research/taiwan corporate-actions
+uv run --locked quant-data status
+uv run --locked quant-data observation-universe --date 2026-10-22 --source official
+uv run --locked quant-data availability --start 2026-10-01 --end 2026-10-22
+uv run --locked quant-data corporate-actions
 ```
 
 `sync`、`backfill`、`sync-events`、`resume`、`maintain-events` 會寫 DB/raw；執行前先檢查 root、scope 並取得明確授權。`write-schedule` 會寫 unit 檔案但不安裝或啟用 systemd timer。raw 不自動刪除；勿手動刪除 live SQLite `-wal`／`-shm`，唯讀 API 允許 SQLite 正常管理這些 sidecar。FinMind live request 預設停用；不要提供或硬編碼 token。沒有選定開源授權。

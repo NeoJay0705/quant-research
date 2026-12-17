@@ -19,7 +19,7 @@ from pathlib import Path
 from types import FrameType
 
 from . import official, sources
-from .storage import DEFAULT_ROOT, SQLiteStore, WriterBusyError, peek_store_role
+from .storage import SQLiteStore, WriterBusyError, peek_store_role
 
 FLOWS_START = "2018-01-02"
 FLOWS_DATASETS: dict[str, tuple[str, ...]] = {
@@ -33,7 +33,7 @@ THROTTLE_SECONDS = {"quotes": 2, "events": 2, "flows": 4}
 class OfficialWorkflow:
     def __init__(
         self,
-        root: str | Path = DEFAULT_ROOT,
+        root: str | Path | None = None,
         *,
         transport: sources.Transport = sources.urllib_transport,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),

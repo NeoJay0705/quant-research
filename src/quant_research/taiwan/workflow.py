@@ -16,7 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import sources
-from .storage import DEFAULT_ROOT, SQLiteStore, TaiwanData
+from .storage import SQLiteStore, TaiwanData
 
 DATASETS = (
     "TaiwanStockPrice",
@@ -42,7 +42,7 @@ def stamp(now: Callable[[], datetime]) -> str:
 class TaiwanWorkflow:
     def __init__(
         self,
-        root: str | Path = DEFAULT_ROOT,
+        root: str | Path | None = None,
         *,
         transport: sources.Transport = sources.urllib_transport,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
